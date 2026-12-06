@@ -1,8 +1,35 @@
-export default function Page() {
+"use client";
+
+import { CloudPage } from "@/components/CloudPage";
+import { DailySheetForm } from "@/components/DailySheetForm";
+import { DailySheetSkeleton } from "@/components/Skeletons";
+import { cloudRead } from "@/lib/cloud-client";
+
+async function load(query: string) {
+  const { date, todayKl, isClosed, data } = await cloudRead("sheets", query);
+  return {
+    date,
+    todayKl,
+    isClosed,
+    initialCashSen: data?.sheet.cashSen ?? 0,
+    initialTngSen: data?.sheet.tngSen ?? 0,
+    initialCostLines: (data?.costLines ?? []).map((l) => ({
+      id: l.id,
+      category: l.category,
+      amountSen: l.amountSen,
+      note: l.note,
+    })),
+    savedSheet: data ? { id: data.sheet.id, updatedAt: data.sheet.updatedAt } : null,
+  };
+}
+
+export default function HomePage() {
   return (
-    <main className="mx-auto max-w-xl p-4">
-      <h1 className="text-ink-primary text-lg font-semibold">🥦 Bokli 簿里</h1>
-      <p className="text-ink-muted text-sm">Daily Sheet — scaffolded in Milestone 1.</p>
-    </main>
+    <CloudPage
+      param="date"
+      load={load}
+      skeleton={<DailySheetSkeleton />}
+      render={(props, reload) => <DailySheetForm key={props.date} {...props} onRefresh={reload} />}
+    />
   );
 }

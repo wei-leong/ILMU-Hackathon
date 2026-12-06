@@ -11,6 +11,7 @@ const eslintConfig = [
     ignores: [
       "out/**",
       ".next/**",
+      "next-env.d.ts",
       "node_modules/**",
       ".wrangler/**",
       "data-dev/**",

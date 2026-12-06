@@ -5,6 +5,7 @@
  * zh (Chinese) is the primary language; en is a full toggle.
  */
 
+import React, { createContext, useContext, useEffect, useState } from "react";
 import type { ApiErrorCode } from "./cloud-contract";
 
 export type Lang = "zh" | "en";
@@ -330,4 +331,55 @@ export function translateApiError(
   const key = API_ERROR_CODE_TO_KEY[payload.code as ApiErrorCode];
   if (!key) return t("error.saveError", lang);
   return t(key, lang);
+}
+
+interface I18nContextValue {
+  lang: Lang;
+  setLang: (lang: Lang) => void;
+  tr: (key: string) => string;
+}
+
+const I18nContext = createContext<I18nContextValue>({
+  lang: "zh",
+  setLang: () => undefined,
+  tr: (key) => t(key, "zh"),
+});
+
+const LANG_STORAGE_KEY = "bokli.lang";
+
+export function I18nProvider({ children }: { children: React.ReactNode }) {
+  const [lang, setLangState] = useState<Lang>("zh");
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(LANG_STORAGE_KEY);
+      if (saved === "zh" || saved === "en") setLangState(saved);
+    } catch {
+      // Ignore storage access failures.
+    }
+  }, []);
+
+  const setLang = (next: Lang) => {
+    setLangState(next);
+    try {
+      window.localStorage.setItem(LANG_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage access failures.
+    }
+    if (typeof document !== "undefined") {
+      document.documentElement.lang = next;
+    }
+  };
+
+  const tr = (key: string) => t(key, lang);
+
+  return (
+    <I18nContext.Provider value={{ lang, setLang, tr }}>
+      {children}
+    </I18nContext.Provider>
+  );
+}
+
+export function useI18n(): I18nContextValue {
+  return useContext(I18nContext);
 }

@@ -1,7 +1,11 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
     "allowJs": false,
     "skipLibCheck": true,
     "strict": true,
@@ -14,20 +18,35 @@
     "forceConsistentCasingInFileNames": true,
     "jsx": "preserve",
     "incremental": true,
-    "plugins": [{ "name": "next" }],
+    "plugins": [
+      {
+        "name": "next"
+      }
+    ],
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": [
+        "./src/*"
+      ]
     },
-    "types": ["node"]
+    "types": [
+      "node"
+    ]
   },
   "include": [
     "app",
-    "src",
-    "workers",
+    "drizzle.config.ts",
     "next.config.ts",
+    "src",
     "tailwind.config.ts",
     "vitest.config.ts",
-    "drizzle.config.ts"
+    "workers",
+    ".next/types/**/*.ts"
   ],
-  "exclude": ["node_modules", "out", ".next", "workers/d1-tests", "workers/api-tests"]
+  "exclude": [
+    "node_modules",
+    "out",
+    ".next",
+    "workers/d1-tests",
+    "workers/api-tests"
+  ]
 }
