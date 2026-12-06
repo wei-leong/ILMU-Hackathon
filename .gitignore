@@ -1,0 +1,30 @@
+# Spec file (not part of the app)
+ILMU_BUILD_SPEC.md
+
+# Node
+node_modules/
+
+# Next.js build output
+out/
+.next/
+
+# Cloudflare local state
+data-dev/
+.dev.vars
+.wrangler/
+*.db
+*.db-shm
+*.db-wal
+
+# Test evidence
+.evidence/
+
+# Env & secrets
+.env
+.env.*
+!.env.example
+
+# OS / editor
+.DS_Store
+Thumbs.db
+tsconfig.tsbuildinfo

@@ -1,0 +1,12 @@
+# Copy to workers/.dev.vars for local Cloudflare Access runs (never commit .dev.vars).
+# For zero-account local dev, run: npm run cloud:local -- --test-identity
+ACCESS_ISSUER=https://your-team.cloudflareaccess.com
+ACCESS_AUD=replace-with-access-aud-tag
+ACCESS_ALLOWED_EMAILS=operator@example.com,admin@example.com
+ACCESS_HEALTH_SERVICE_ID=health-monitor.access
+APP_VERSION=local
+
+# YTL ILMU API (Backend-Only Worker Secret — NEVER prefix with NEXT_PUBLIC_)
+ILMU_API_KEY=replace-with-ytl-ilmu-api-key
+ILMU_API_BASE_URL=https://api.ilmu.ai/v1
+ILMU_MODEL=ILMU-GLM-5.3-Flash
