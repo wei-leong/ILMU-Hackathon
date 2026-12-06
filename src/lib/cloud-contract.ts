@@ -85,6 +85,7 @@ export type MonthStatus = "open" | "closed" | "reopened";
 export interface CloudIdentity {
   id: number;
   role: "Operator" | "Admin";
+  demoMode?: boolean;
 }
 
 export interface WireCostLine {

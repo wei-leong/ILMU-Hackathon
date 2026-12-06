@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { aiParseEntry, resetCloudIdentityCache, save } from "./cloud-client";
+import { aiParseEntry, getDemoRole, resetCloudIdentityCache, save, setDemoRole } from "./cloud-client";
 
 function installFakeBrowser() {
   const store = new Map<string, string>();
+  const session = new Map<string, string>();
   vi.stubGlobal("window", {
     localStorage: {
       getItem: (k: string) => store.get(k) ?? null,
@@ -11,6 +12,15 @@ function installFakeBrowser() {
       },
       removeItem: (k: string) => {
         store.delete(k);
+      },
+    },
+    sessionStorage: {
+      getItem: (k: string) => session.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        session.set(k, v);
+      },
+      removeItem: (k: string) => {
+        session.delete(k);
       },
     },
   });
@@ -99,5 +109,22 @@ describe("cloud-client", () => {
       expect(res.data.cashSen).toBe(21000);
       expect(res.data.costLines).toHaveLength(1);
     }
+  });
+
+  it("persists selected demo role in sessionStorage and sends X-Bokli-Demo-Role", async () => {
+    installFakeBrowser();
+    expect(getDemoRole()).toBe("Operator");
+    setDemoRole("Admin");
+    expect(getDemoRole()).toBe("Admin");
+
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      expect(headers.get("X-Bokli-Demo-Role")).toBe("Admin");
+      return Response.json({ id: 2, role: "Admin", demoMode: true });
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const res = await aiParseEntry({ text: "beli ais 8" });
+    expect(res.ok).toBe(true);
   });
 });

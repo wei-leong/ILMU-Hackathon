@@ -9,6 +9,7 @@ import {
   handleHealth,
   jsonError,
   lookupIdentity,
+  resolveDemoIdentity,
   verifyAccess,
   type WorkerEnv,
 } from "./auth";
@@ -26,7 +27,7 @@ const worker = {
     }
     const envCheck = checkEnv(env);
     if (!envCheck.ok) return envCheck.response;
-    const { env: checkedEnv, allowedEmails } = envCheck;
+    const { env: checkedEnv, allowedEmails, demoMode } = envCheck;
 
     if (url.pathname === "/api/health") {
       return handleHealth(request, checkedEnv);
@@ -36,9 +37,14 @@ const worker = {
       return jsonError("notFound");
     }
 
-    const verify = await verifyAccess(request, checkedEnv);
-    if (!verify.ok) return jsonError(verify.code);
-    const identityResult = await lookupIdentity(checkedEnv.BOKLI_DB, verify.claims, allowedEmails);
+    let identityResult;
+    if (demoMode) {
+      identityResult = await resolveDemoIdentity(request, checkedEnv.BOKLI_DB);
+    } else {
+      const verify = await verifyAccess(request, checkedEnv);
+      if (!verify.ok) return jsonError(verify.code);
+      identityResult = await lookupIdentity(checkedEnv.BOKLI_DB, verify.claims, allowedEmails);
+    }
     if (!identityResult.ok) return identityResult.response;
 
     const actorMismatch = checkActorHeader(request, identityResult.identity);

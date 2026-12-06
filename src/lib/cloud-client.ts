@@ -36,8 +36,47 @@ export interface CloudReadsMap {
   history: MonthCloseHistoryItem[];
 }
 
+const DEMO_ROLE_STORAGE_KEY = "bokli.demoRole";
+
+export type DemoRole = "Operator" | "Admin";
+
+export function getDemoRole(): DemoRole {
+  try {
+    const stored = window.sessionStorage?.getItem(DEMO_ROLE_STORAGE_KEY);
+    return stored === "Admin" ? "Admin" : "Operator";
+  } catch {
+    return "Operator";
+  }
+}
+
+export function setDemoRole(role: DemoRole): void {
+  try {
+    window.sessionStorage?.setItem(DEMO_ROLE_STORAGE_KEY, role);
+  } catch {
+    // Ignore storage access failures.
+  }
+  cachedIdentity = null;
+}
+
+function demoRoleHeader(): Record<string, string> {
+  try {
+    const stored = window.sessionStorage?.getItem(DEMO_ROLE_STORAGE_KEY);
+    if (stored === "Operator" || stored === "Admin") {
+      return { "X-Bokli-Demo-Role": stored };
+    }
+  } catch {
+    // Ignore storage access failures.
+  }
+  return {};
+}
+
 async function getJson<T>(url: string, headers?: HeadersInit): Promise<T> {
-  const res = await fetch(url, { headers, cache: "no-store", credentials: "same-origin" });
+  const merged = new Headers(headers);
+  const demoHeaders = demoRoleHeader();
+  for (const [k, v] of Object.entries(demoHeaders)) {
+    if (!merged.has(k)) merged.set(k, v);
+  }
+  const res = await fetch(url, { headers: merged, cache: "no-store", credentials: "same-origin" });
   const data = (await res.json().catch(() => ({}))) as { error?: string; code?: ApiErrorCode };
   if (!res.ok) {
     throw Object.assign(new Error(data.error ?? `HTTP ${res.status}`), { code: data.code });
@@ -228,6 +267,7 @@ export async function save<O extends CloudOperationName>(
     const headers: Record<string, string> = {
       "X-Bokli-Actor-Id": actor,
       "Idempotency-Key": key,
+      ...demoRoleHeader(),
     };
 
     let init: RequestInit = {
@@ -313,6 +353,7 @@ export async function aiParseEntry(
         "Content-Type": "application/json",
         "X-Bokli-Api-Generation": "cloud-v1",
         "X-Bokli-Actor-Id": actor,
+        ...demoRoleHeader(),
       },
       body: JSON.stringify(request),
     });

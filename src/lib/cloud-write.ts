@@ -91,11 +91,17 @@ export async function sendCloudWrite(
   statusUrl.searchParams.set("operation", operation);
   statusUrl.searchParams.set("operationId", key);
 
+  const statusHeaders: Record<string, string> = { "X-Bokli-Actor-Id": actor! };
+  const demoRole = request.headers.get("X-Bokli-Demo-Role");
+  if (demoRole === "Operator" || demoRole === "Admin") {
+    statusHeaders["X-Bokli-Demo-Role"] = demoRole;
+  }
+
   let status: OperationStatusResponse;
   try {
     const statusReply = await fetchImpl(
       new Request(statusUrl, {
-        headers: { "X-Bokli-Actor-Id": actor! },
+        headers: statusHeaders,
         credentials: "same-origin",
         mode: "same-origin",
         cache: "no-store",

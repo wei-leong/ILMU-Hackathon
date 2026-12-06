@@ -3,12 +3,35 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import React, { useEffect, useState } from "react";
+import { cloudIdentity, setDemoRole, type DemoRole } from "@/lib/cloud-client";
 import { useI18n } from "@/lib/i18n";
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { lang, setLang, tr } = useI18n();
   const [confirmSignOut, setConfirmSignOut] = useState(false);
+  const [demoRole, setDemoRoleState] = useState<DemoRole | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    cloudIdentity()
+      .then((id) => {
+        if (active && id.demoMode) {
+          setDemoRoleState(id.role);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  function handleSwitchDemoRole(nextRole: DemoRole) {
+    if (nextRole === demoRole) return;
+    setDemoRole(nextRole);
+    setDemoRoleState(nextRole);
+    window.location.reload();
+  }
 
   // Tactile ripple feedback on .btn-wave elements
   useEffect(() => {
@@ -129,6 +152,33 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </button>
           </div>
         </header>
+
+        {demoRole !== null && (
+          <div
+            role="region"
+            aria-label="Demo Mode Role Switcher"
+            className="bg-brand-light/55 border-b border-brand/20 px-3.5 py-1.5 flex items-center justify-between gap-2 text-xs"
+          >
+            <span className="font-bold text-brand-dark">Demo</span>
+            <div className="flex items-center bg-card/90 border border-brand/25 rounded-full p-0.5">
+              {(["Operator", "Admin"] as const).map((role) => (
+                <button
+                  key={role}
+                  type="button"
+                  onClick={() => handleSwitchDemoRole(role)}
+                  aria-pressed={demoRole === role}
+                  className={`px-2.5 py-0.5 rounded-full font-bold transition-colors ${
+                    demoRole === role
+                      ? "bg-brand text-white"
+                      : "text-ink-secondary hover:text-ink-primary"
+                  }`}
+                >
+                  {role}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         <main className="flex-1 px-3.5 py-4 pb-24">{children}</main>
 

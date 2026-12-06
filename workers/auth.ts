@@ -1,9 +1,12 @@
 /**
  * Cloudflare Access authentication: config validation, RS256 Access JWT
- * verification, and D1-backed identity mapping.
+ * verification, D1-backed identity mapping, and opt-in judge DEMO_MODE.
  *
- * Only the Cf-Access-Jwt-Assertion header is trusted — never cookies,
- * Authorization headers, or custom email/role headers.
+ * When DEMO_MODE !== "true" (production default), ONLY the Cf-Access-Jwt-Assertion
+ * header is trusted — never cookies, Authorization headers, or custom headers.
+ * When DEMO_MODE === "true" (explicitly opted-in hackathon demo), requests bypass
+ * Access JWT checks and resolve to seeded demo Operator/Admin rows while retaining
+ * all Origin/CSRF mutation checks.
  */
 
 import { API_ERROR_STATUS, type ApiErrorCode, type CloudIdentity } from "../src/lib/cloud-contract";
@@ -16,10 +19,15 @@ export interface WorkerEnv {
   ACCESS_ALLOWED_EMAILS: string;
   ACCESS_HEALTH_SERVICE_ID: string;
   APP_VERSION: string;
+  DEMO_MODE?: string;
   HEALTHCHECK_URL?: string;
   ILMU_API_KEY?: string;
   ILMU_API_BASE_URL?: string;
   ILMU_MODEL?: string;
+}
+
+export function isDemoMode(env: Pick<WorkerEnv, "DEMO_MODE">): boolean {
+  return env.DEMO_MODE === "true";
 }
 
 export function jsonError(code: ApiErrorCode, error?: string, extraHeaders?: HeadersInit): Response {
@@ -41,13 +49,28 @@ const EMAIL_PATTERN = /^[!-~]+@[!-~]+\.[!-~]+$/;
 const SERVICE_ID_PATTERN = /^[A-Za-z0-9_-]+\.access$/;
 const VERSION_PATTERN = /^[A-Za-z0-9._-]{1,80}$/;
 
-export type EnvCheck = { ok: true; env: WorkerEnv; allowedEmails: string[] } | { ok: false; response: Response };
+export type EnvCheck =
+  | { ok: true; env: WorkerEnv; allowedEmails: string[]; demoMode: boolean }
+  | { ok: false; response: Response };
 
 export function checkEnv(env: unknown): EnvCheck {
   const raw = env as Partial<WorkerEnv> | undefined;
   const missing: ApiErrorCode = "invalidConfiguration";
   if (!raw) return { ok: false, response: jsonError(missing) };
   if (typeof raw.BOKLI_DB?.prepare !== "function") return { ok: false, response: jsonError(missing) };
+  if (typeof raw.APP_VERSION !== "string" || !VERSION_PATTERN.test(raw.APP_VERSION)) {
+    return { ok: false, response: jsonError(missing) };
+  }
+
+  if (raw.DEMO_MODE === "true") {
+    return {
+      ok: true,
+      env: raw as WorkerEnv,
+      allowedEmails: ["demo-operator@bokli.local", "demo-admin@bokli.local"],
+      demoMode: true,
+    };
+  }
+
   if (typeof raw.ACCESS_ISSUER !== "string" || !ISSUER_PATTERN.test(raw.ACCESS_ISSUER)) {
     return { ok: false, response: jsonError(missing) };
   }
@@ -78,14 +101,122 @@ export function checkEnv(env: unknown): EnvCheck {
   ) {
     return { ok: false, response: jsonError(missing) };
   }
-  if (typeof raw.APP_VERSION !== "string" || !VERSION_PATTERN.test(raw.APP_VERSION)) {
-    return { ok: false, response: jsonError(missing) };
-  }
-  return { ok: true, env: raw as WorkerEnv, allowedEmails: emails };
+  return { ok: true, env: raw as WorkerEnv, allowedEmails: emails, demoMode: false };
 }
 
 // ---------------------------------------------------------------------------
-// JWT verification
+// Opt-in Demo Mode: idempotent hawker stall seed & role resolver
+// ---------------------------------------------------------------------------
+
+const DEMO_OPERATOR_EMAIL = "demo-operator@bokli.local";
+const DEMO_ADMIN_EMAIL = "demo-admin@bokli.local";
+
+/**
+ * Seed realistic Malaysian hawker demo users & 1 prior month of sheets,
+ * Cost Lines, and Operating Expenses once if `users` is empty.
+ */
+async function ensureDemoSeeded(db: BokliDb): Promise<void> {
+  const existing = await db.prepare("SELECT COUNT(*) AS count FROM users").first<{ count: number }>();
+  if ((existing?.count ?? 0) > 0) return;
+
+  const session = db.withSession("first-primary");
+  const lastMonthDay = (days: number) =>
+    `date('now','+8 hours','start of month','-1 month','+${days} days')`;
+  const lastMonthExpr = `strftime('%Y-%m','now','+8 hours','start of month','-1 month')`;
+
+  await session.batch([
+    session.prepare(
+      `INSERT OR IGNORE INTO users (id, username, password_hash, role) VALUES
+        (1, 'mom', 'demo-mode-only', 'Operator'),
+        (2, 'katte', 'demo-mode-only', 'Admin')`,
+    ),
+    session.prepare(
+      `INSERT OR IGNORE INTO user_emails (email, user_id) VALUES
+        ('${DEMO_OPERATOR_EMAIL}', 1),
+        ('${DEMO_ADMIN_EMAIL}', 2)`,
+    ),
+    session.prepare(
+      `INSERT OR IGNORE INTO daily_sheets (date, cash_sen, tng_sen, note) VALUES
+        (${lastMonthDay(1)}, 42500, 16800, 'Weekend crowd'),
+        (${lastMonthDay(5)}, 38900, 14200, NULL),
+        (${lastMonthDay(10)}, 51200, 21500, 'Catering order'),
+        (${lastMonthDay(15)}, 46000, 18400, NULL),
+        (${lastMonthDay(21)}, 49800, 19600, 'Payday rush')`,
+    ),
+    session.prepare(
+      `INSERT OR IGNORE INTO cost_lines (daily_sheet_id, amount_sen, category, note)
+        SELECT id, 14500, 'restock', 'ayam & sayur' FROM daily_sheets WHERE date = ${lastMonthDay(1)}`,
+    ),
+    session.prepare(
+      `INSERT OR IGNORE INTO cost_lines (daily_sheet_id, amount_sen, category, note)
+        SELECT id, 2800, 'gas', 'tong gas' FROM daily_sheets WHERE date = ${lastMonthDay(1)}`,
+    ),
+    session.prepare(
+      `INSERT OR IGNORE INTO cost_lines (daily_sheet_id, amount_sen, category, note)
+        SELECT id, 13200, 'restock', 'bahan mentah' FROM daily_sheets WHERE date = ${lastMonthDay(5)}`,
+    ),
+    session.prepare(
+      `INSERT OR IGNORE INTO cost_lines (daily_sheet_id, amount_sen, category, note)
+        SELECT id, 1200, 'transport', 'minyak moto' FROM daily_sheets WHERE date = ${lastMonthDay(5)}`,
+    ),
+    session.prepare(
+      `INSERT OR IGNORE INTO cost_lines (daily_sheet_id, amount_sen, category, note)
+        SELECT id, 18500, 'restock', 'ayam & ais' FROM daily_sheets WHERE date = ${lastMonthDay(10)}`,
+    ),
+    session.prepare(
+      `INSERT OR IGNORE INTO cost_lines (daily_sheet_id, amount_sen, category, note)
+        SELECT id, 6000, 'wages-daily', 'part-time helper' FROM daily_sheets WHERE date = ${lastMonthDay(10)}`,
+    ),
+    session.prepare(
+      `INSERT OR IGNORE INTO cost_lines (daily_sheet_id, amount_sen, category, note)
+        SELECT id, 15000, 'restock', 'sayur & minyak' FROM daily_sheets WHERE date = ${lastMonthDay(15)}`,
+    ),
+    session.prepare(
+      `INSERT OR IGNORE INTO cost_lines (daily_sheet_id, amount_sen, category, note)
+        SELECT id, 3500, 'maintenance', 'baiki kipas' FROM daily_sheets WHERE date = ${lastMonthDay(15)}`,
+    ),
+    session.prepare(
+      `INSERT OR IGNORE INTO cost_lines (daily_sheet_id, amount_sen, category, note)
+        SELECT id, 16800, 'restock', 'ayam & plastik' FROM daily_sheets WHERE date = ${lastMonthDay(21)}`,
+    ),
+    session.prepare(
+      `INSERT OR IGNORE INTO operating_expenses (month, type, amount_sen, note) VALUES
+        (${lastMonthExpr}, 'rental', 80000, 'Sewa gerai'),
+        (${lastMonthExpr}, 'utilities', 16500, 'TNB & air')`,
+    ),
+  ]);
+}
+
+export async function resolveDemoIdentity(request: Request, db: BokliDb): Promise<IdentityResult> {
+  try {
+    await ensureDemoSeeded(db);
+    const requestedRole = request.headers.get("X-Bokli-Demo-Role");
+    const role: "Operator" | "Admin" = requestedRole === "Admin" ? "Admin" : "Operator";
+    const email = role === "Admin" ? DEMO_ADMIN_EMAIL : DEMO_OPERATOR_EMAIL;
+    const row = await db
+      .prepare(
+        `SELECT CAST(u.id AS TEXT) AS id, u.role AS role
+         FROM user_emails ue JOIN users u ON u.id = ue.user_id
+         WHERE ue.email = ?1 LIMIT 1`,
+      )
+      .bind(email)
+      .first<{ id: string; role: string }>();
+    const numericId = row ? Number(row.id) : NaN;
+    if (!row || !Number.isSafeInteger(numericId) || numericId <= 0 || (row.role !== "Operator" && row.role !== "Admin")) {
+      return { ok: false, response: jsonError("readUnavailable") };
+    }
+    return {
+      ok: true,
+      identity: { id: numericId, role: row.role, demoMode: true },
+      email,
+    };
+  } catch {
+    return { ok: false, response: jsonError("readUnavailable") };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// JWT verification (Production Cloudflare Access RS256)
 // ---------------------------------------------------------------------------
 
 export interface AccessClaims {
@@ -331,20 +462,22 @@ export async function handleHealth(request: Request, env: WorkerEnv): Promise<Re
   if (request.method !== "GET" || url.search !== "" || url.hash !== "" || url.pathname !== "/api/health") {
     return jsonError("mutationNotSupported");
   }
-  const verify = await verifyAccess(request, env);
-  if (!verify.ok) return jsonError(verify.code);
-  const claims = verify.claims;
-  const isServiceToken =
-    claims.common_name === env.ACCESS_HEALTH_SERVICE_ID &&
-    claims.sub === "" &&
-    claims.email === undefined;
-  if (!isServiceToken) return jsonError("forbidden");
+  if (!isDemoMode(env)) {
+    const verify = await verifyAccess(request, env);
+    if (!verify.ok) return jsonError(verify.code);
+    const claims = verify.claims;
+    const isServiceToken =
+      claims.common_name === env.ACCESS_HEALTH_SERVICE_ID &&
+      claims.sub === "" &&
+      claims.email === undefined;
+    if (!isServiceToken) return jsonError("forbidden");
+  }
   try {
     await env.BOKLI_DB.prepare("SELECT 1").first();
   } catch {
     return jsonError("readUnavailable");
   }
-  return new Response(JSON.stringify({ status: "ok", version: env.APP_VERSION }), {
+  return new Response(JSON.stringify({ status: "ok", version: env.APP_VERSION, demoMode: isDemoMode(env) }), {
     status: 200,
     headers: {
       "Content-Type": "application/json",
