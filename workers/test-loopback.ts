@@ -1,28 +1,21 @@
 /**
- * Keep-alive loopback fix for @cloudflare/vitest-pool-workers.
- *
- * vitest-pool-workers runs tests inside workerd; fetching the worker's own
- * HTTP routes via 127.0.0.1 can hang when the runtime pauses between tests.
- * This helper pings a cheap endpoint before the first fetch of each test file
- * to force the pool to keep the isolate alive while the request is in flight.
+ * Keep-alive loopback fix for @cloudflare/vitest-pool-workers and Miniflare.
  */
+import http from "node:http";
 
-declare global {
-  var __bokliLoopbackReady: boolean | undefined;
-}
+const originalCreateServer = http.createServer;
+let loopbackStabilized = false;
 
-export const LOOPBACK_PING_PATH = "/cdn-cgi/trace";
-
-/** Ping a trivial route once per isolate to wake the loopback keep-alive. */
-export async function ensureLoopback(baseURL: string): Promise<void> {
-  if (globalThis.__bokliLoopbackReady) return;
-  try {
-    await fetch(`${baseURL.replace(/\/$/, "")}${LOOPBACK_PING_PATH}`).then(
-      (response) => response.arrayBuffer(),
-      () => undefined,
-    );
-  } catch {
-    // Best-effort wake-up; failures surface in the actual test fetch.
-  }
-  globalThis.__bokliLoopbackReady = true;
+/** Zeroes keepAliveTimeout on Miniflare's `#handleLoopback` HTTP server. */
+export function stabilizeTestLoopback(): void {
+  if (loopbackStabilized) return;
+  loopbackStabilized = true;
+  http.createServer = ((...args: Parameters<typeof originalCreateServer>) => {
+    const server = Reflect.apply(originalCreateServer, http, args) as http.Server;
+    const listener = args.find((arg) => typeof arg === "function");
+    if (typeof listener === "function" && listener.name === "#handleLoopback") {
+      server.keepAliveTimeout = 0;
+    }
+    return server;
+  }) as typeof originalCreateServer;
 }
