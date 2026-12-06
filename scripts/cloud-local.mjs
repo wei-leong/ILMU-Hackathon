@@ -2,7 +2,7 @@
 // Run the cloud build locally on Windows 11, macOS, and Linux:
 // static pages in out/ + Worker in workers/ + fresh local D1 with synthetic data.
 //
-//   npm run cloud:local -- [--port 8787] [--public-origin <url>] [--test-identity] [--no-build]
+//   npm run cloud:local -- [--demo] [--test-identity] [--port 8787] [--public-origin <url>] [--no-build]
 import { spawn, execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -110,7 +110,7 @@ function cleanupDir(dir) {
   }
 }
 
-export async function startCloudLocal({ port = 8787, testIdentity = false, build = true, publicOrigin } = {}) {
+export async function startCloudLocal({ port = 8787, demo = false, testIdentity = false, build = true, publicOrigin } = {}) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`Bad --port: ${port}`);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bokli-cloud-"));
   const env = {
@@ -122,9 +122,24 @@ export async function startCloudLocal({ port = 8787, testIdentity = false, build
   };
   const devVarsPath = path.join(root, "workers", ".dev.vars");
   const devEnv = fs.existsSync(devVarsPath) ? parseDevVars(devVarsPath) : {};
+  const ilmuVars =
+    process.env.ILMU_API_KEY || devEnv.ILMU_API_KEY
+      ? {
+          ILMU_API_KEY: process.env.ILMU_API_KEY ?? devEnv.ILMU_API_KEY,
+          ILMU_API_BASE_URL: process.env.ILMU_API_BASE_URL ?? devEnv.ILMU_API_BASE_URL ?? "https://api.ilmu.ai/v1",
+          ILMU_MODEL: process.env.ILMU_MODEL ?? devEnv.ILMU_MODEL ?? "ILMU-GLM-5.3-Flash",
+        }
+      : {};
 
   let vars, main, emails, privateKey, kid;
-  if (testIdentity) {
+  if (demo) {
+    main = path.join(root, "workers", "index.ts");
+    vars = {
+      APP_VERSION: "local-demo",
+      DEMO_MODE: "true",
+      ...ilmuVars,
+    };
+  } else if (testIdentity) {
     ({ privateKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 }));
     kid = crypto.randomUUID();
     const jwk = { ...crypto.createPublicKey(privateKey).export({ format: "jwk" }), kid, alg: "RS256", use: "sig" };
@@ -137,17 +152,11 @@ export async function startCloudLocal({ port = 8787, testIdentity = false, build
       ACCESS_HEALTH_SERVICE_ID: "bokli-local-test.access",
       APP_VERSION: "local",
       LOCAL_TEST_JWKS: JSON.stringify({ keys: [jwk] }),
-      ...(process.env.ILMU_API_KEY || devEnv.ILMU_API_KEY
-        ? {
-            ILMU_API_KEY: process.env.ILMU_API_KEY ?? devEnv.ILMU_API_KEY,
-            ILMU_API_BASE_URL: process.env.ILMU_API_BASE_URL ?? devEnv.ILMU_API_BASE_URL ?? "https://api.ilmu.ai/v1",
-            ILMU_MODEL: process.env.ILMU_MODEL ?? devEnv.ILMU_MODEL ?? "ILMU-GLM-5.3-Flash",
-          }
-        : {}),
+      ...ilmuVars,
     };
   } else {
     if (!fs.existsSync(devVarsPath)) {
-      throw new Error("workers/.dev.vars is missing (copy workers/.dev.vars.example), or pass --test-identity.");
+      throw new Error("workers/.dev.vars is missing (copy workers/.dev.vars.example), or pass --demo / --test-identity.");
     }
     fs.copyFileSync(devVarsPath, path.join(dir, ".dev.vars"));
     main = path.join(root, "workers", "index.ts");
@@ -190,9 +199,11 @@ export async function startCloudLocal({ port = 8787, testIdentity = false, build
   );
 
   const state = path.join(dir, "state");
-  fs.writeFileSync(path.join(dir, "seed.sql"), seedSql(emails[0], emails[1]));
   runWrangler(["d1", "migrations", "apply", "BOKLI_DB", "--local", "--config", config, "--persist-to", state], env);
-  runWrangler(["d1", "execute", "BOKLI_DB", "--local", "--config", config, "--persist-to", state, "--file", path.join(dir, "seed.sql")], env);
+  if (!demo) {
+    fs.writeFileSync(path.join(dir, "seed.sql"), seedSql(emails[0], emails[1]));
+    runWrangler(["d1", "execute", "BOKLI_DB", "--local", "--config", config, "--persist-to", state, "--file", path.join(dir, "seed.sql")], env);
+  }
 
   let inspectorPort;
   do inspectorPort = await freePort();
@@ -256,13 +267,19 @@ const isEntry =
 if (isEntry) {
   const args = process.argv.slice(2);
   const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
+  const demo = args.includes("--demo");
   const server = await startCloudLocal({
     port: Number(option("--port") ?? 8787),
     publicOrigin: option("--public-origin"),
-    testIdentity: args.includes("--test-identity"),
+    demo,
+    testIdentity: !demo && args.includes("--test-identity"),
     build: !args.includes("--no-build"),
   });
-  console.log(`==> Bokli cloud build at ${server.baseURL} (Ctrl+C stops it and deletes the local data)`);
+  console.log(
+    demo
+      ? `==> Bokli demo mode at ${server.baseURL} (open directly in your browser; Ctrl+C stops it)`
+      : `==> Bokli cloud build at ${server.baseURL} (Ctrl+C stops it and deletes the local data)`,
+  );
   if (server.privateKey) {
     console.log(`    Test header for mom: Cf-Access-Jwt-Assertion: ${signTestJwt(server, TEST_EMAILS.mom)}`);
   }
