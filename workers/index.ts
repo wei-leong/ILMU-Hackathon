@@ -12,6 +12,7 @@ import {
   verifyAccess,
   type WorkerEnv,
 } from "./auth";
+import { handleAiParse } from "./ai-parse";
 import { handleRead } from "./reads";
 import { handleWrite } from "./writes";
 
@@ -30,7 +31,8 @@ const worker = {
     if (url.pathname === "/api/health") {
       return handleHealth(request, checkedEnv);
     }
-    if (!url.pathname.startsWith("/api/cloud-v1/")) {
+    const isAiParse = url.pathname === "/api/ai/parse-entry";
+    if (!isAiParse && !url.pathname.startsWith("/api/cloud-v1/")) {
       return jsonError("notFound");
     }
 
@@ -41,6 +43,10 @@ const worker = {
 
     const actorMismatch = checkActorHeader(request, identityResult.identity);
     if (actorMismatch) return actorMismatch;
+
+    if (isAiParse) {
+      return handleAiParse(request, url, checkedEnv);
+    }
 
     if (request.method === "GET" || request.method === "HEAD") {
       return handleRead(request, url, checkedEnv, identityResult.identity);

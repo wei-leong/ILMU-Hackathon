@@ -35,6 +35,7 @@ it("bundles workers/index.ts cleanly without test harnesses or Node built-ins", 
   expect(inputs).toContain("workers/auth.ts");
   expect(inputs).toContain("workers/reads.ts");
   expect(inputs).toContain("workers/writes.ts");
+  expect(inputs).toContain("workers/ai-parse.ts");
   for (const input of inputs) {
     expect(input).not.toMatch(
       /api-tests|d1-tests|test-loopback|local-test-identity|\.test\.|better-sqlite3|node:/,
