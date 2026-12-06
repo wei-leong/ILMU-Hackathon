@@ -1,0 +1,273 @@
+#!/usr/bin/env node
+// Run the cloud build locally on Windows 11, macOS, and Linux:
+// static pages in out/ + Worker in workers/ + fresh local D1 with synthetic data.
+//
+//   npm run cloud:local -- [--port 8787] [--public-origin <url>] [--test-identity] [--no-build]
+import { spawn, execFileSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const isWin = process.platform === "win32";
+const wranglerJs = path.join(root, "node_modules", "wrangler", "bin", "wrangler.js");
+const nextJs = path.join(root, "node_modules", "next", "dist", "bin", "next");
+
+export const TEST_EMAILS = { mom: "mom@example.invalid", katte: "admin@example.invalid" };
+const TEST_ISSUER = "https://bokli-local-test.cloudflareaccess.com";
+const TEST_AUD = "bokli-local-test";
+
+function parseDevVars(file) {
+  return Object.fromEntries(
+    fs.readFileSync(file, "utf8")
+      .split(/\r?\n/)
+      .map((line) => line.match(/^\s*([A-Z_][A-Z0-9_]*)\s*=\s*(.*?)\s*$/))
+      .filter(Boolean)
+      .map(([, key, value]) => [key, value.replace(/^(["'])(.*)\1$/, "$2")]),
+  );
+}
+
+function seedSql(operatorEmail, adminEmail) {
+  for (const email of [operatorEmail, adminEmail]) {
+    if (!/^[!-~]+@[!-~]+\.[!-~]+$/.test(email ?? "") || email.includes("'")) {
+      throw new Error(`Bad seed email: ${email}`);
+    }
+  }
+  const lastMonth = (days) => `date('now','+8 hours','start of month','-1 month','+${days} days')`;
+  return `
+INSERT INTO users(id,username,password_hash,role) VALUES (1,'mom','cloud-access-only','Operator'),(2,'katte','cloud-access-only','Admin');
+INSERT INTO user_emails(email,user_id) VALUES ('${operatorEmail}',1),('${adminEmail}',2);
+INSERT INTO daily_sheets(date,cash_sen,tng_sen) VALUES (${lastMonth(2)},45000,12000),(${lastMonth(9)},52000,8000),(${lastMonth(16)},38000,15000);
+INSERT INTO cost_lines(daily_sheet_id,amount_sen,category,note) SELECT id,15000,'restock',NULL FROM daily_sheets;
+INSERT INTO cost_lines(daily_sheet_id,amount_sen,category,note) SELECT id,2500,'gas',NULL FROM daily_sheets WHERE id=1;
+INSERT INTO operating_expenses(month,type,amount_sen,note) VALUES
+  (strftime('%Y-%m','now','+8 hours','start of month','-1 month'),'rental',80000,NULL),
+  (strftime('%Y-%m','now','+8 hours','start of month','-1 month'),'utilities',12000,NULL);
+`;
+}
+
+export const freePort = () =>
+  new Promise((resolve) => {
+    const probe = net.createServer().listen(0, "127.0.0.1", () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
+    });
+  });
+
+export function signTestJwt(server, email) {
+  const now = Math.floor(Date.now() / 1000);
+  const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const data = `${encode({ alg: "RS256", kid: server.kid })}.${encode({
+    iss: TEST_ISSUER,
+    aud: [TEST_AUD],
+    type: "app",
+    sub: `local-${email}`,
+    email,
+    iat: now,
+    nbf: now,
+    exp: now + 3600,
+  })}`;
+  return `${data}.${crypto.sign("sha256", Buffer.from(data), server.privateKey).toString("base64url")}`;
+}
+
+function runWrangler(args, env) {
+  execFileSync(process.execPath, [wranglerJs, ...args], {
+    cwd: root,
+    stdio: ["ignore", "ignore", "inherit"],
+    env,
+  });
+}
+
+function killProcessTree(child) {
+  if (!child?.pid) return;
+  if (isWin) {
+    try {
+      execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+    } catch {
+      try {
+        child.kill();
+      } catch {
+        // Already exited.
+      }
+    }
+  } else {
+    try {
+      process.kill(-child.pid, "SIGTERM");
+    } catch {
+      // Already exited.
+    }
+  }
+}
+
+function cleanupDir(dir) {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
+  } catch {
+    // OS temp cleanup handles any lingering Windows WAL file handle.
+  }
+}
+
+export async function startCloudLocal({ port = 8787, testIdentity = false, build = true, publicOrigin } = {}) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`Bad --port: ${port}`);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bokli-cloud-"));
+  const env = {
+    ...process.env,
+    WRANGLER_SEND_METRICS: "false",
+    WRANGLER_LOG_PATH: path.join(dir, "wrangler.log"),
+    XDG_CONFIG_HOME: path.join(dir, "xdg"),
+    CI: "1",
+  };
+  const devVarsPath = path.join(root, "workers", ".dev.vars");
+  const devEnv = fs.existsSync(devVarsPath) ? parseDevVars(devVarsPath) : {};
+
+  let vars, main, emails, privateKey, kid;
+  if (testIdentity) {
+    ({ privateKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 }));
+    kid = crypto.randomUUID();
+    const jwk = { ...crypto.createPublicKey(privateKey).export({ format: "jwk" }), kid, alg: "RS256", use: "sig" };
+    main = path.join(root, "workers", "local-test-identity.ts");
+    emails = [TEST_EMAILS.mom, TEST_EMAILS.katte];
+    vars = {
+      ACCESS_ISSUER: TEST_ISSUER,
+      ACCESS_AUD: TEST_AUD,
+      ACCESS_ALLOWED_EMAILS: emails.join(","),
+      ACCESS_HEALTH_SERVICE_ID: "bokli-local-test.access",
+      APP_VERSION: "local",
+      LOCAL_TEST_JWKS: JSON.stringify({ keys: [jwk] }),
+      ...(process.env.ILMU_API_KEY || devEnv.ILMU_API_KEY
+        ? {
+            ILMU_API_KEY: process.env.ILMU_API_KEY ?? devEnv.ILMU_API_KEY,
+            ILMU_API_BASE_URL: process.env.ILMU_API_BASE_URL ?? devEnv.ILMU_API_BASE_URL ?? "https://api.ilmu.ai/v1",
+            ILMU_MODEL: process.env.ILMU_MODEL ?? devEnv.ILMU_MODEL ?? "ILMU-GLM-5.3-Flash",
+          }
+        : {}),
+    };
+  } else {
+    if (!fs.existsSync(devVarsPath)) {
+      throw new Error("workers/.dev.vars is missing (copy workers/.dev.vars.example), or pass --test-identity.");
+    }
+    fs.copyFileSync(devVarsPath, path.join(dir, ".dev.vars"));
+    main = path.join(root, "workers", "index.ts");
+    emails = (devEnv.ACCESS_ALLOWED_EMAILS ?? "").split(",").map((e) => e.trim()).filter(Boolean);
+    if (emails.length < 2) throw new Error("ACCESS_ALLOWED_EMAILS needs the Operator's email, then the Admin's.");
+    vars = {};
+  }
+
+  if (build) {
+    execFileSync(process.execPath, [nextJs, "build"], { cwd: root, stdio: "inherit", env });
+  }
+
+  const base = JSON.parse(fs.readFileSync(path.join(root, "workers", "wrangler.json"), "utf8"));
+  delete base.$schema;
+  const config = path.join(dir, "wrangler.json");
+  fs.writeFileSync(
+    config,
+    JSON.stringify(
+      {
+        ...base,
+        name: "bokli-cloud-local",
+        main,
+        assets: { ...base.assets, directory: path.join(root, "out") },
+        d1_databases: [
+          {
+            binding: "BOKLI_DB",
+            database_name: "bokli-local",
+            database_id: "local",
+            migrations_dir: path.join(root, "drizzle"),
+          },
+        ],
+        vars,
+        ...(publicOrigin
+          ? { dev: { host: new URL(publicOrigin).host, upstream_protocol: new URL(publicOrigin).protocol.slice(0, -1) } }
+          : {}),
+      },
+      null,
+      2,
+    ),
+  );
+
+  const state = path.join(dir, "state");
+  fs.writeFileSync(path.join(dir, "seed.sql"), seedSql(emails[0], emails[1]));
+  runWrangler(["d1", "migrations", "apply", "BOKLI_DB", "--local", "--config", config, "--persist-to", state], env);
+  runWrangler(["d1", "execute", "BOKLI_DB", "--local", "--config", config, "--persist-to", state, "--file", path.join(dir, "seed.sql")], env);
+
+  let inspectorPort;
+  do inspectorPort = await freePort();
+  while (inspectorPort === port);
+
+  const child = spawn(
+    process.execPath,
+    [
+      wranglerJs,
+      "dev",
+      "--config",
+      config,
+      "--persist-to",
+      state,
+      "--ip",
+      "127.0.0.1",
+      "--port",
+      String(port),
+      "--inspector-port",
+      String(inspectorPort),
+      "--show-interactive-dev-session=false",
+    ],
+    { cwd: dir, env, stdio: ["ignore", "inherit", "inherit"], detached: !isWin },
+  );
+
+  const baseURL = `http://127.0.0.1:${port}`;
+  let stopped = false;
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    killProcessTree(child);
+    cleanupDir(dir);
+  };
+
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    process.once(signal, () => {
+      stop();
+      process.exit(signal === "SIGINT" ? 130 : 143);
+    });
+  }
+
+  for (let i = 0; ; i++) {
+    if (child.exitCode !== null) {
+      stop();
+      throw new Error(`wrangler dev exited (${child.exitCode})`);
+    }
+    if (await fetch(baseURL).then((r) => r.ok, () => false)) break;
+    if (i > 120) {
+      stop();
+      throw new Error("wrangler dev did not start within 60 s");
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return { baseURL, stop, child, privateKey, kid };
+}
+
+const isEntry =
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]).toLowerCase() === path.resolve(fileURLToPath(import.meta.url)).toLowerCase();
+
+if (isEntry) {
+  const args = process.argv.slice(2);
+  const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
+  const server = await startCloudLocal({
+    port: Number(option("--port") ?? 8787),
+    publicOrigin: option("--public-origin"),
+    testIdentity: args.includes("--test-identity"),
+    build: !args.includes("--no-build"),
+  });
+  console.log(`==> Bokli cloud build at ${server.baseURL} (Ctrl+C stops it and deletes the local data)`);
+  if (server.privateKey) {
+    console.log(`    Test header for mom: Cf-Access-Jwt-Assertion: ${signTestJwt(server, TEST_EMAILS.mom)}`);
+  }
+  server.child.on("exit", (code) => {
+    server.stop();
+    process.exit(code ?? 1);
+  });
+}
