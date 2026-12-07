@@ -6,17 +6,31 @@ import React, { useEffect, useState } from "react";
 import { cloudIdentity, setDemoRole, type DemoRole } from "@/lib/cloud-client";
 import { useI18n } from "@/lib/i18n";
 
+export type AppShellAuthMode = "loading" | "access" | "demo";
+
+export function resolveAppShellAuthMode(identity: { demoMode?: boolean }): AppShellAuthMode {
+  return identity.demoMode ? "demo" : "access";
+}
+
+export function shouldShowSignOut(authMode: AppShellAuthMode): boolean {
+  return authMode === "access";
+}
+
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { lang, setLang, tr } = useI18n();
   const [confirmSignOut, setConfirmSignOut] = useState(false);
+  const [authMode, setAuthMode] = useState<AppShellAuthMode>("loading");
   const [demoRole, setDemoRoleState] = useState<DemoRole | null>(null);
 
   useEffect(() => {
     let active = true;
     cloudIdentity()
       .then((id) => {
-        if (active && id.demoMode) {
+        if (!active) return;
+        const nextMode = resolveAppShellAuthMode(id);
+        setAuthMode(nextMode);
+        if (nextMode === "demo") {
           setDemoRoleState(id.role);
         }
       })
@@ -139,17 +153,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setConfirmSignOut(true)}
-              aria-label={tr("app.signOut")}
-              title={tr("app.signOut")}
-              className="min-h-[44px] min-w-[44px] rounded-lg border border-line hover:bg-subtle btn-wave text-ink-muted hover:text-ink-primary flex items-center justify-center"
-            >
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 9V5.25A2.25 2.25 0 0013.5 3h-6a2.25 2.25 0 00-2.25 2.25v13.5A2.25 2.25 0 007.5 21h6a2.25 2.25 0 002.25-2.25V15M12 9l3 3m0 0l-3 3m3-3H2.25" />
-              </svg>
-            </button>
+            {shouldShowSignOut(authMode) && (
+              <button
+                type="button"
+                onClick={() => setConfirmSignOut(true)}
+                aria-label={tr("app.signOut")}
+                title={tr("app.signOut")}
+                className="min-h-[44px] min-w-[44px] rounded-lg border border-line hover:bg-subtle btn-wave text-ink-muted hover:text-ink-primary flex items-center justify-center"
+              >
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 9V5.25A2.25 2.25 0 0013.5 3h-6a2.25 2.25 0 00-2.25 2.25v13.5A2.25 2.25 0 007.5 21h6a2.25 2.25 0 002.25-2.25V15M12 9l3 3m0 0l-3 3m3-3H2.25" />
+                </svg>
+              </button>
+            )}
           </div>
         </header>
 
@@ -206,7 +222,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </nav>
       </div>
 
-      {confirmSignOut && (
+      {shouldShowSignOut(authMode) && confirmSignOut && (
         <div
           role="dialog"
           aria-modal="true"
