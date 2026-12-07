@@ -1,10 +1,23 @@
 # Bokli 🥦 (簿里) — ILMUcode: Jom Bina Hackathon
 
+> **Live Demo URL:** https://bokli-cloud.weileonghoe.workers.dev
+
 Mobile-first bookkeeping for a Malaysian family food stall / hawker operator, replacing paper ledgers, WhatsApp self-chats, and scattered spreadsheets with one-thumb daily logging, YTL ILMU AI rojak note parsing, and trustworthy monthly closing.
 
-Built for the **ILMUcode: Jom Bina** hackathon (YTL AI Labs).
+Built for the **ILMUcode: Jom Bina** one-week build challenge (1–7 Dec 2026, YTL AI Labs) by our team as an ILMU-AI-powered, Cloudflare-native edition of our teammate's family food-stall bookkeeping workflow.
 
-> **Live Web App Status:** Deployment pending Cloudflare setup (follow [Deploying Live to Cloudflare Workers](#deploying-live-to-cloudflare-workers) below to publish your `*.workers.dev` URL).
+---
+
+## Judge Walkthrough (`DEMO_MODE=true`)
+
+No login is required on the live demo URL (`https://bokli-cloud.weileonghoe.workers.dev`):
+- **Pre-Seeded Hawker Data:** On first load, Cloudflare D1 (`bokli-db`) auto-seeds 5 days of realistic Malaysian food-stall records for the previous month (Cash & TnG Revenue, Restock/Gas/Transport/Wages/Maintenance Cost Lines, and Rental/Utilities Operating Expenses).
+- **Operator vs. Admin Role Switcher:** Use the subtle **`Demo: Operator | Admin`** pill directly below the header bar to switch roles instantaneously (stored in `sessionStorage` and sent via `X-Bokli-Demo-Role`):
+  1. **Daily Sheet (`/`):** Log Cash Revenue, TnG Revenue, and one-tap Cost Lines (`+ 进货`, `+ 煤气`, `+RM10/+RM20/+RM50/+RM100` quick chips), toggle `中文 / EN`, save, and reload to verify live D1 persistence. Try the **✨ AI 速记 / Quick Note** bar (`POST /api/ai/parse-entry`, powered by `ILMU-GLM-5.3-Flash` once `ILMU_API_KEY` is attached as a Cloudflare Worker secret).
+  2. **Overview (`/dashboard`):** Inspect Month Tiles, Cash vs. TnG split bar, Cost Category SVG donut, and interactive Daily Revenue / Daily Cost trend chart.
+  3. **Operating Expenses (`/expenses`):** Add and bulk-delete monthly fixed overheads (`rental`, `utilities`, `wages`, `other`) with reload-safe idempotency.
+  4. **Month Close (`/close`):** Close a month as `Operator` with warn-only Reconciliation, verify that locked months block edits at the SQLite trigger layer, then switch the top pill to **`Admin`** to test Admin-only **Reopen Month** with an audit reason.
+- **Production Security Preserved:** When `DEMO_MODE` is unset or `"false"`, the Worker enforces strict RS256 Cloudflare Access JWT verification (`Cf-Access-Jwt-Assertion`) and rejects unauthenticated requests with `401`. Origin and `X-Bokli-Api-Generation: cloud-v1` CSRF checks remain active in all modes.
 
 ---
 
@@ -22,7 +35,6 @@ Built for the **ILMUcode: Jom Bina** hackathon (YTL AI Labs).
 - **Kitchen Ergonomics & Bilingual UI:** Strict glare-resistant light mode, `>= 48px` tap targets, one-tap quick category & `+RM10/+RM20/+RM50/+RM100` chips, and instant `中文 / EN` toggle.
 - **Reload-Safe Idempotent Writes:** Two-layer browser save client (`src/lib/cloud-write.ts` + `src/lib/cloud-client.ts`) backed by `localStorage` keys and D1 atomic batch receipts (`cloud_operation_receipts`) — dropped connections, reloads, or Worker restarts never double-count entries.
 - **Database-Enforced Month Locks & Audit Trail:** SQLite triggers in `drizzle/0001_locks_and_guards.sql` enforce month locks (`BOKLI_MONTH_LOCKED`), write-guard invariants, and append-only `month_close_events` history at the database level.
-- **Opt-In Judge Demo Mode (`DEMO_MODE=true`):** Auto-seeds realistic Malaysian hawker stall data on first request and displays a `Demo: Operator | Admin` switcher pill in the header so judges can test all flows (including Admin-only Month Reopen) without a Cloudflare Access login. Production deployments with `DEMO_MODE` unset remain strictly protected by RS256 Cloudflare Access JWT verification.
 
 ---
 
@@ -62,7 +74,7 @@ npm ci
 ```
 
 ### 2. Add Your YTL ILMU API Key (Local)
-Create `workers/.dev.vars` (this file is **git-ignored** so your key is never committed — you can copy `workers/.dev.vars.example`):
+Create `workers/.dev.vars` (this file is **git-ignored** so your key is never committed):
 
 ```powershell
 Copy-Item workers\.dev.vars.example workers\.dev.vars
@@ -78,86 +90,28 @@ ILMU_MODEL=ILMU-GLM-5.3-Flash
 > **Security rule:** Never put `ILMU_API_KEY` in `workers/wrangler.json`, `.env`, or any `NEXT_PUBLIC_*` variable. The key is only ever read server-side inside the Cloudflare Worker (`workers/ai-parse.ts`).
 
 ### 3. Launch in Local Demo Mode (No Cloudflare Account Needed)
-Builds `out/`, applies `drizzle/` migrations to an ephemeral local D1 database, enables `DEMO_MODE=true` (auto-seeding realistic hawker data), forwards `ILMU_API_KEY` from `workers/.dev.vars`, and starts `wrangler dev` on `http://127.0.0.1:8787`:
-
 ```powershell
 npm run cloud:local -- --demo --port 8787
 ```
-
-Open **http://127.0.0.1:8787** directly in your browser.
-- Use the **✨ AI 速记 / Quick Note** bar on the Daily Sheet to test rojak Malay/Manglish parsing (e.g. *"beli ayam 45 ringgit, ais 8, sales pagi 210"*).
-- Use the **Demo: Operator | Admin** pill in the top bar to switch roles and test Admin-only Month Reopen on `/close`.
-- Press `Ctrl+C` to stop the server and clean up the temporary local D1 state.
-
-*(For automated Playwright runs using synthetic Access JWTs instead of Demo Mode, use `--test-identity`.)*
+Open **http://127.0.0.1:8787** directly in your browser. Press `Ctrl+C` to stop and clean up the temporary local D1 state.
 
 ---
 
-## Deploying Live to Cloudflare Workers (for Hackathon Judging)
+## Deploying & Managing Secrets on Cloudflare
 
-Because the app uses Cloudflare Workers + Static Assets (`out/`) + Cloudflare D1, you can deploy a live public `*.workers.dev` URL on Cloudflare's free tier in ~5 minutes:
-
-### 1. Log in to Cloudflare
 ```powershell
+# 1. Authenticate Wrangler
 npx wrangler login
-```
 
-### 2. Create the Remote D1 Database
-```powershell
-npx wrangler d1 create bokli-db
-```
-Copy the `database_id` printed by Wrangler.
-
-### 3. Configure `workers/wrangler.json` for Live Demo Deployment
-Add the `d1_databases` binding, enable `workers_dev: true`, and add `DEMO_MODE: "true"` in `vars` inside `workers/wrangler.json`:
-```json
-{
-  "$schema": "../node_modules/wrangler/config-schema.json",
-  "name": "bokli-cloud",
-  "main": "index.ts",
-  "compatibility_date": "2026-03-10",
-  "workers_dev": true,
-  "preview_urls": false,
-  "routes": [],
-  "assets": {
-    "directory": "../out",
-    "run_worker_first": ["/api/*"],
-    "not_found_handling": "none"
-  },
-  "d1_databases": [
-    {
-      "binding": "BOKLI_DB",
-      "database_name": "bokli-db",
-      "database_id": "<PASTE-YOUR-DATABASE-ID>",
-      "migrations_dir": "../drizzle"
-    }
-  ],
-  "vars": {
-    "APP_VERSION": "hackathon-demo",
-    "DEMO_MODE": "true",
-    "ILMU_API_BASE_URL": "https://api.ilmu.ai/v1",
-    "ILMU_MODEL": "ILMU-GLM-5.3-Flash"
-  }
-}
-```
-> **Never commit `ILMU_API_KEY` into `workers/wrangler.json`.** Upload it as a secret in step 5 below.
-
-### 4. Apply Remote D1 Migrations
-```powershell
+# 2. Apply migrations to remote D1 (bokli-db)
 npx wrangler d1 migrations apply BOKLI_DB --remote --config workers/wrangler.json
-```
 
-### 5. Upload `ILMU_API_KEY` as a Cloudflare Worker Secret
-```powershell
+# 3. Upload YTL ILMU API key as an encrypted Worker secret (never committed to Git)
 npx wrangler secret put ILMU_API_KEY --config workers/wrangler.json
-```
-Paste your YTL ILMU API key when prompted. *(Alternatively, set it in the Cloudflare Dashboard under **Workers & Pages → `bokli-cloud` → Settings → Variables and Secrets → Add Secret `ILMU_API_KEY`**.)*
 
-### 6. Build and Deploy
-```powershell
+# 4. Build static export and deploy Worker + Static Assets
 npm run build; npx wrangler deploy --config workers/wrangler.json
 ```
-Wrangler will print your live URL (`https://bokli-cloud.<your-subdomain>.workers.dev`). On the first visit, `DEMO_MODE=true` automatically seeds realistic Malaysian hawker stall records into D1.
 
 ---
 
@@ -166,23 +120,12 @@ Wrangler will print your live URL (`https://bokli-cloud.<your-subdomain>.workers
 Run each check in PowerShell (using `;` rather than `&&`):
 
 ```powershell
-# Static analysis
 npm run typecheck
 npm run lint
-
-# Migration integrity check
 node scripts/check-migrations.mjs
-
-# Unit tests (money, datetime, vocab, save client, UI draft/view helpers)
 npm run test:unit
-
-# Real local workerd + D1 foundation, trigger, auth, read/write, recovery, demo-mode, and AI parser tests
 npm run test:d1
-
-# Worker bundle isolation, migration checker, and cold workerd restart persistence tests
 npm run test:deploy
-
-# Production static export into out/
 npm run build
 
 # End-to-end Playwright browser verification flows (recordings saved in .evidence/)
