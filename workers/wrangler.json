@@ -3,12 +3,26 @@
   "name": "bokli-cloud",
   "main": "index.ts",
   "compatibility_date": "2026-03-10",
-  "workers_dev": false,
+  "workers_dev": true,
   "preview_urls": false,
   "routes": [],
   "assets": {
     "directory": "../out",
     "run_worker_first": ["/api/*"],
     "not_found_handling": "none"
+  },
+  "d1_databases": [
+    {
+      "binding": "BOKLI_DB",
+      "database_name": "bokli-db",
+      "database_id": "0a0bc4fb-5bcf-4bc3-b71b-ed8e2f344d0d",
+      "migrations_dir": "../drizzle"
+    }
+  ],
+  "vars": {
+    "APP_VERSION": "hackathon-demo",
+    "DEMO_MODE": "true",
+    "ILMU_API_BASE_URL": "https://api.ilmu.ai/v1",
+    "ILMU_MODEL": "ILMU-GLM-5.3-Flash"
   }
 }

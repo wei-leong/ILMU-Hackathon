@@ -1,4 +1,7 @@
 import { defineWorkersConfig } from "@cloudflare/vitest-pool-workers/config";
+import { stabilizeTestLoopback } from "../test-loopback";
+
+stabilizeTestLoopback();
 
 export default defineWorkersConfig({
   test: {
@@ -6,7 +9,9 @@ export default defineWorkersConfig({
     include: ["workers/d1-tests/**/*.test.ts"],
     poolOptions: {
       workers: {
-        wrangler: { configPath: "../wrangler.json" },
+        singleWorker: true,
+        isolatedStorage: true,
+        remoteBindings: false,
         miniflare: {
           compatibilityDate: "2026-03-10",
           d1Databases: ["BOKLI_DB"],

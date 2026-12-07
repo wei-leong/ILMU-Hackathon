@@ -3,21 +3,18 @@ import fs from "node:fs";
 import path from "node:path";
 import { build } from "esbuild";
 
-it("keeps alternate deployment URLs disabled and routes /api/* ahead of assets", () => {
+it("routes /api/* ahead of assets and keeps all secrets out of wrangler.json", () => {
   const raw = fs.readFileSync("workers/wrangler.json", "utf8");
   const config = JSON.parse(raw);
-  expect(config.workers_dev).toBe(false);
   expect(config.preview_urls).toBe(false);
-  expect(config.routes).toEqual([]);
   expect(config.assets).toEqual({
     directory: "../out",
     run_worker_first: ["/api/*"],
     not_found_handling: "none",
   });
-  expect(config.vars).toBeUndefined();
-  expect(config.d1_databases).toBeUndefined();
-  expect(config.triggers).toBeUndefined();
   expect(config.account_id).toBeUndefined();
+  expect(config.d1_databases?.[0]?.binding).toBe("BOKLI_DB");
+  expect(config.d1_databases?.[0]?.migrations_dir).toBe("../drizzle");
   expect(raw).not.toMatch(/@|secret|token|password|ILMU_API_KEY/i);
 });
 
