@@ -32,7 +32,7 @@ const JSON_HEADERS = {
 };
 
 const DEFAULT_BASE_URL = "https://api.ilmu.ai/v1";
-const DEFAULT_MODEL = "ILMU-GLM-5.3-Flash";
+const DEFAULT_MODEL = "ilmu-glm-5.3-flash";
 const MAX_TEXT_LENGTH = 1000;
 const MAX_COST_LINES = 30;
 const MAX_EXPENSES = 20;
@@ -89,6 +89,95 @@ function trimOrNull(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   return trimmed === "" ? null : trimmed.slice(0, 120);
+}
+
+async function callCompletions(
+  baseUrl: string,
+  apiKey: string,
+  model: string,
+  context: "daily-sheet" | "expenses",
+  text: string,
+  includeResponseFormat: boolean,
+): Promise<Response> {
+  const payload: Record<string, unknown> = {
+    model,
+    temperature: 0,
+    max_tokens: 1024,
+    messages: [
+      { role: "system", content: SYSTEM_PROMPT },
+      {
+        role: "user",
+        content: `Context: ${context}\nNote: ${text}`,
+      },
+    ],
+  };
+  if (includeResponseFormat) {
+    payload.response_format = { type: "json_object" };
+  }
+  return fetch(`${baseUrl}/chat/completions`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+  });
+}
+
+async function discoverFallbackModel(
+  baseUrl: string,
+  apiKey: string,
+  preferredModel: string,
+): Promise<string | null> {
+  try {
+    const res = await fetch(`${baseUrl}/models`, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(6_000),
+    });
+    if (!res.ok) {
+      await res.body?.cancel();
+      return null;
+    }
+    const payload = (await res.json()) as { data?: Array<{ id?: unknown }> };
+    const ids = Array.isArray(payload.data)
+      ? payload.data
+          .map((entry) => (typeof entry?.id === "string" ? entry.id.trim() : ""))
+          .filter((id) => id.length > 0 && !/embed|whisper|tts|audio|moderation/i.test(id))
+      : [];
+    if (ids.length === 0) return null;
+
+    const lowerPreferred = preferredModel.toLowerCase();
+    const exactInsensitive = ids.find((id) => id.toLowerCase() === lowerPreferred);
+    if (exactInsensitive && exactInsensitive !== preferredModel) return exactInsensitive;
+
+    const preferredTier = ids.find(
+      (id) => id !== preferredModel && /flash|nano|glm|nemo|ilmu/i.test(id),
+    );
+    if (preferredTier) return preferredTier;
+
+    const firstOther = ids.find((id) => id !== preferredModel);
+    return firstOther ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function readUpstreamErrorDetail(response: Response): Promise<string> {
+  try {
+    const text = await response.text();
+    const parsed = JSON.parse(text) as { error?: { message?: unknown; code?: unknown } | string };
+    const detail =
+      typeof parsed?.error === "string"
+        ? parsed.error
+        : typeof parsed?.error?.message === "string"
+          ? parsed.error.message
+          : "";
+    return detail.trim().slice(0, 120);
+  } catch {
+    return "";
+  }
 }
 
 export async function handleAiParse(
@@ -152,37 +241,33 @@ export async function handleAiParse(
   }
 
   const baseUrl = (env.ILMU_API_BASE_URL?.trim() || DEFAULT_BASE_URL).replace(/\/+$/, "");
-  const model = env.ILMU_MODEL?.trim() || DEFAULT_MODEL;
+  let model = env.ILMU_MODEL?.trim() || DEFAULT_MODEL;
 
   let upstreamResponse: Response;
   try {
-    upstreamResponse = await fetch(`${baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model,
-        temperature: 0,
-        max_tokens: 512,
-        response_format: { type: "json_object" },
-        messages: [
-          { role: "system", content: SYSTEM_PROMPT },
-          {
-            role: "user",
-            content: `Context: ${context}\nNote: ${text}`,
-          },
-        ],
-      }),
-      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-    });
+    upstreamResponse = await callCompletions(baseUrl, apiKey, model, context, text, true);
+
+    if (upstreamResponse.status === 404) {
+      const discovered = await discoverFallbackModel(baseUrl, apiKey, model);
+      if (discovered) {
+        await upstreamResponse.body?.cancel();
+        model = discovered;
+        upstreamResponse = await callCompletions(baseUrl, apiKey, model, context, text, true);
+      }
+    }
+
+    if (upstreamResponse.status === 400) {
+      await upstreamResponse.body?.cancel();
+      upstreamResponse = await callCompletions(baseUrl, apiKey, model, context, text, false);
+    }
   } catch {
     return jsonError("aiUnavailable", "Could not reach YTL ILMU API");
   }
 
   if (!upstreamResponse.ok) {
-    return jsonError("aiUnavailable", `YTL ILMU API responded with HTTP ${upstreamResponse.status}`);
+    const detail = await readUpstreamErrorDetail(upstreamResponse);
+    const suffix = detail ? `: ${detail}` : "";
+    return jsonError("aiUnavailable", `YTL ILMU API responded with HTTP ${upstreamResponse.status}${suffix}`);
   }
 
   let content: string;

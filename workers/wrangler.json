@@ -23,6 +23,6 @@
     "APP_VERSION": "hackathon-demo",
     "DEMO_MODE": "true",
     "ILMU_API_BASE_URL": "https://api.ilmu.ai/v1",
-    "ILMU_MODEL": "ILMU-GLM-5.3-Flash"
+    "ILMU_MODEL": "ilmu-glm-5.3-flash"
   }
 }

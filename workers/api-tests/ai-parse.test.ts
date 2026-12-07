@@ -150,4 +150,35 @@ describe("POST /api/ai/parse-entry", () => {
     expect(badJson.status).toBe(422);
     expect(((await badJson.json()) as { code: string }).code).toBe("aiParseFailed");
   });
+
+  test("auto-discovers available model from /v1/models when configured model returns 404", async () => {
+    const pool = fetchMock.get("https://api.ilmu.ai");
+    pool
+      .intercept({ path: "/v1/chat/completions", method: "POST" })
+      .reply(404, { error: { message: "Model not found" } });
+    pool
+      .intercept({ path: "/v1/models", method: "GET" })
+      .reply(200, { data: [{ id: "ilmu-glm-5.3-flash" }, { id: "ilmu/nemo-super" }] });
+    pool
+      .intercept({ path: "/v1/chat/completions", method: "POST" })
+      .reply(200, {
+        choices: [
+          {
+            message: {
+              content: '{"cashMyr":"400","tngMyr":null,"costLines":[{"category":"restock","amountMyr":"60","note":"ayam"}],"expenses":[],"unparsedNotes":[]}',
+            },
+          },
+        ],
+      });
+
+    const res = await worker.fetch(
+      makeAiRequest({ text: "Beli ayam 60 ringgit, cash 400" }, momJwt),
+      { ...env, ILMU_API_KEY: "test-ilmu-secret", ILMU_MODEL: "ILMU-GLM-5.3-Flash" },
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { cashSen: number; model: string; costLines: { amountSen: number }[] };
+    expect(body.cashSen).toBe(40000);
+    expect(body.costLines[0]?.amountSen).toBe(6000);
+    expect(body.model).toBe("ilmu-glm-5.3-flash");
+  });
 });
